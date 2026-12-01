@@ -120,14 +120,26 @@ function plainText(html: string) {
     .trim();
 }
 
-/** Оставляет только безопасную разметку Telegram: жирный, курсив, ссылки, цитаты, код. */
-function sanitizeHtml(html: string) {
+/** Хештег из ссылки «?q=%23тег»; испорченную кодировку не расшифровываем, чтобы один пост не остановил всю ленту. */
+function hashtagName(value: string) {
+  try {
+    return decodeURIComponent(value).replace(/^#/, "");
+  } catch {
+    return value.replace(/^(#|%23)/, "");
+  }
+}
+
+/**
+ * Оставляет только безопасную разметку Telegram: жирный, курсив, ссылки, цитаты, код.
+ * Теги собираются заново, а любая «<» вне разрешённого тега становится текстом — из обрывков тег не сложится.
+ */
+export function sanitizeHtml(html: string) {
   const withEmoji = html
     .replace(/<i class="emoji"[^>]*>\s*<b>([\s\S]*?)<\/b>\s*<\/i>/g, "$1")
     .replace(/<tg-emoji[^>]*>([\s\S]*?)<\/tg-emoji>/g, "$1")
     .replace(/<span class="tg-spoiler"[^>]*>/g, "<span>");
   const allowed = new Set(["b", "strong", "i", "em", "u", "s", "del", "code", "pre", "blockquote", "a", "br"]);
-  return withEmoji.replace(/<(\/?)([a-z0-9-]+)([^>]*)>/gi, (_, close: string, rawTag: string, attrs: string) => {
+  const convert = (close: string, rawTag: string, attrs: string) => {
     const tag = rawTag.toLowerCase();
     if (!allowed.has(tag)) return "";
     if (tag === "br") return "<br>";
@@ -136,7 +148,7 @@ function sanitizeHtml(html: string) {
       const href = attrs.match(/href="([^"]*)"/i)?.[1] ?? "";
       const decoded = decodeHtml(href);
       if (decoded.startsWith("?q=")) {
-        const tagName = decodeURIComponent(decoded.slice(3)).replace(/^#/, "");
+        const tagName = hashtagName(decoded.slice(3));
         return `<a data-hashtag="${escapeAttr(tagName)}" href="#news">`;
       }
       const internal = decoded.match(/^https?:\/\/t\.me\/lippot\/(\d+)/i);
@@ -145,7 +157,14 @@ function sanitizeHtml(html: string) {
       return `<a href="${escapeAttr(decoded)}" target="_blank" rel="noreferrer nofollow">`;
     }
     return `<${tag}>`;
-  });
+  };
+  let result = "";
+  let last = 0;
+  for (const match of withEmoji.matchAll(/<(\/?)([a-z0-9-]+)([^<>]*)>/gi)) {
+    result += withEmoji.slice(last, match.index).replace(/</g, "&lt;") + convert(match[1], match[2], match[3]);
+    last = match.index + match[0].length;
+  }
+  return result + withEmoji.slice(last).replace(/</g, "&lt;");
 }
 
 /** Разбивает html на абзацы по двойным переносам строк; цитаты не разрываем. */

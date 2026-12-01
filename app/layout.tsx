@@ -54,9 +54,30 @@ export const viewport: Viewport = {
   initialScale: 1,
 };
 
+// Правила для браузера (только статичная копия): скрипты и запросы — только со своего сайта, окна — только плееры
+// YouTube, VK Видео и Rutube. Даже если в страницу попадёт чужой код, подгрузить скрипт со стороны он не сможет.
+const STATIC_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: https:",
+  "media-src 'self' https:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "frame-src https://www.youtube-nocookie.com https://www.youtube.com https://vkvideo.ru https://*.vkvideo.ru https://vk.com https://vk.ru https://rutube.ru",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+].join("; ");
+
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="ru">
+      {STATIC_FEED?.static && (
+        <head>
+          <meta httpEquiv="Content-Security-Policy" content={STATIC_CSP} />
+        </head>
+      )}
       <body>{children}</body>
     </html>
   );
