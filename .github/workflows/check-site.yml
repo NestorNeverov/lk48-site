@@ -11,8 +11,7 @@ on:
         description: "Необязательно: вместо начала ответа показать совпадения с этим выражением (grep -oE)"
         required: false
         default: ""
-permissions:
-  contents: read
+permissions: {}
 jobs:
   check:
     runs-on: ubuntu-latest

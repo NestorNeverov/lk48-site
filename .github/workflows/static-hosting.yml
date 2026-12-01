@@ -6,6 +6,11 @@
 # и новые посты канала не попадали на сайт. Поэтому каждый запуск сам заводит следующий:
 # задание `next` ждёт 9 минут в окружении `next-run` (таймер окружения, машина GitHub при этом не занята)
 # и запускает сборку снова. schedule оставлен запасным — если цепочка когда-нибудь оборвётся, он её поднимет.
+#
+# Права разделены, чтобы взломанный сторонний модуль не смог ничего записать в хранилище:
+#   build   — запускает сторонние модули, но может только читать; пропуск GitHub в папке не сохраняется;
+#   publish — может писать, но чужого кода не запускает и проверяет каждый файл (tools/apply-site.sh);
+#   next    — может только запустить следующую сборку.
 name: Static copy for hosting
 
 on:
@@ -15,29 +20,36 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: write
-  actions: write
+permissions: {}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
     concurrency:
       group: static-site
       cancel-in-progress: false
     env:
       LK_SITE_ORIGIN: ${{ vars.LK_SITE_ORIGIN || 'https://lk48.ru' }}
-      VK_TOKEN: ${{ secrets.VK_TOKEN }}
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+      base: ${{ steps.prev.outputs.base }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, закреплено по коммиту — защита от подмены модуля
+        with:
+          persist-credentials: false
 
       - name: Previous build (reuse photos and videos)
+        id: prev
         run: |
           if git fetch --depth 1 origin site 2>/dev/null; then
             git worktree add --detach .prev FETCH_HEAD
+            echo "base=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
           else
             git worktree add --orphan -b site-new .prev
+            echo "base=none" >> "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, закреплено по коммиту
@@ -45,9 +57,12 @@ jobs:
           node-version: 24
           cache: npm
 
-      - run: npm ci --no-audit --no-fund
+      # установочные скрипты модулей не запускаем: сборке они не нужны, а для взлома — главный путь
+      - run: npm ci --no-audit --no-fund --ignore-scripts
 
       - name: Feed, photos and videos from Telegram
+        env:
+          VK_TOKEN: ${{ secrets.VK_TOKEN }}
         run: node tools/build-static-feed.mts --out public --prev .prev
 
       - name: Rebuild needed?
@@ -64,18 +79,64 @@ jobs:
           sed -i 's/^export const dynamic = "force-dynamic";/export const dynamic = "force-static";/' app/page.tsx
           LK_STATIC=1 npx vinext build
 
-      - name: Publish to branch site
+      - name: Pack the changes
         if: steps.check.outputs.changed == 'true'
+        env:
+          INFO: ${{ steps.check.outputs.info }}
         run: |
+          echo "$INFO" > dist/client/.build-info
+          date -u +%F > dist/client/.history-day
+          bash tools/pack-site.sh dist/client .prev change.tar
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.check.outputs.changed == 'true'
+        with:
+          name: site-change
+          path: change.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: needs.build.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    concurrency:
+      group: static-site-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site-change
+          path: incoming
+
+      - name: Check every file and publish to branch site
+        env:
+          BASE: ${{ needs.build.outputs.base }}
+        run: |
+          if git fetch --depth 1 origin site 2>/dev/null; then
+            git worktree add --detach .prev FETCH_HEAD
+            now="$(git rev-parse FETCH_HEAD)"
+          else
+            git worktree add --orphan -b site-new .prev
+            now=none
+          fi
+          if [ "$now" != "$BASE" ]; then
+            echo "Пока шла сборка, ветку site обновила другая — эту пропускаем, следующая соберёт всё заново"
+            exit 0
+          fi
           # Раз в сутки начинаем ветку заново: каждая сборка добавляет ~1 МБ данных, и история за недели разрослась бы
           # до гигабайтов — у GitHub это уже повод ограничить хранилище. Считать сборки нельзя: здесь видна только
           # последняя версия ветки (fetch --depth 1), поэтому день начала истории хранится в файле .history-day.
           # Хостинг новую историю переживает (fetch --depth 1 + reset), уже лежащие на GitHub файлы второй раз не грузятся.
           day_before="$(cat .prev/.history-day 2>/dev/null || true)"
+          bash tools/apply-site.sh incoming/change.tar .prev public/stat/hit.php
           today="$(date -u +%F)"
-          echo "${{ steps.check.outputs.info }}" > dist/client/.build-info
-          echo "$today" > dist/client/.history-day
-          rsync -a --delete --exclude .git dist/client/ .prev/
+          echo "$today" > .prev/.history-day
           cd .prev
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -99,10 +160,12 @@ jobs:
   # Если GitHub сбоит (25.11.2026 в 15:59Z он ответил 500, и цепочка оборвалась на 3 часа), повторяем каждые
   # 2 минуты, пока не получится, — до 6 часов. schedule в этом хранилище срабатывает редко и на него надежды нет.
   next:
-    needs: build
+    needs: [build, publish]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    permissions:
+      actions: write
     environment: next-run
     env:
       GH_TOKEN: ${{ github.token }}
