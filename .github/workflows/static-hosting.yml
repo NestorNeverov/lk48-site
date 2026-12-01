@@ -1,0 +1,130 @@
+# Статичная копия «Липецкого котла» для обычного хостинга (SpaceWeb, https://lk48.ru), откуда Telegram недоступен.
+# Каждые ~10 минут: забрать ленту @lippot, фото и видео, собрать сайт и выложить в ветку `site`.
+# Хостинг сам забирает ветку `site` (скрипт tools/hosting-sync.sh по расписанию cron, каждые 10 минут).
+#
+# Расписанию GitHub (schedule) верить нельзя: в этом хранилище 24–25.11.2026 оно не сработало ни разу за 7 часов,
+# и новые посты канала не попадали на сайт. Поэтому каждый запуск сам заводит следующий:
+# задание `next` ждёт 9 минут в окружении `next-run` (таймер окружения, машина GitHub при этом не занята)
+# и запускает сборку снова. schedule оставлен запасным — если цепочка когда-нибудь оборвётся, он её поднимет.
+name: Static copy for hosting
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: static-site
+      cancel-in-progress: false
+    env:
+      LK_SITE_ORIGIN: ${{ vars.LK_SITE_ORIGIN || 'https://lk48.ru' }}
+      VK_TOKEN: ${{ secrets.VK_TOKEN }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, закреплено по коммиту — защита от подмены модуля
+
+      - name: Previous build (reuse photos and videos)
+        run: |
+          if git fetch --depth 1 origin site 2>/dev/null; then
+            git worktree add --detach .prev FETCH_HEAD
+          else
+            git worktree add --orphan -b site-new .prev
+          fi
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, закреплено по коммиту
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Feed, photos and videos from Telegram
+        run: node tools/build-static-feed.mts --out public --prev .prev
+
+      - name: Rebuild needed?
+        id: check
+        run: |
+          NEW="$(tr -d '\n' < public/data/feed-hash.txt) ${GITHUB_SHA}"
+          OLD="$(cat .prev/.build-info 2>/dev/null || true)"
+          echo "info=$NEW" >> "$GITHUB_OUTPUT"
+          if [ "$NEW" = "$OLD" ]; then echo "changed=false" >> "$GITHUB_OUTPUT"; else echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Static build
+        if: steps.check.outputs.changed == 'true'
+        run: |
+          sed -i 's/^export const dynamic = "force-dynamic";/export const dynamic = "force-static";/' app/page.tsx
+          LK_STATIC=1 npx vinext build
+
+      - name: Publish to branch site
+        if: steps.check.outputs.changed == 'true'
+        run: |
+          # Раз в сутки начинаем ветку заново: каждая сборка добавляет ~1 МБ данных, и история за недели разрослась бы
+          # до гигабайтов — у GitHub это уже повод ограничить хранилище. Считать сборки нельзя: здесь видна только
+          # последняя версия ветки (fetch --depth 1), поэтому день начала истории хранится в файле .history-day.
+          # Хостинг новую историю переживает (fetch --depth 1 + reset), уже лежащие на GitHub файлы второй раз не грузятся.
+          day_before="$(cat .prev/.history-day 2>/dev/null || true)"
+          today="$(date -u +%F)"
+          echo "${{ steps.check.outputs.info }}" > dist/client/.build-info
+          echo "$today" > dist/client/.history-day
+          rsync -a --delete --exclude .git dist/client/ .prev/
+          cd .prev
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$day_before" != "$today" ]; then
+            git checkout -q --orphan "history-$today"
+            git add -A
+            git commit -q -m "Лента на $(date -u +%Y-%m-%dT%H:%MZ) (история с $today)"
+          else
+            git add -A
+            git commit -q -m "Лента на $(date -u +%Y-%m-%dT%H:%MZ)" || exit 0
+          fi
+          # GitHub иногда отвечает ошибкой 500 (так было 25.11.2026 в 15:49Z) — повторяем выкладку
+          for attempt in 1 2 3 4 5; do
+            git push -f origin HEAD:refs/heads/site && exit 0
+            echo "GitHub не принял выкладку (попытка $attempt) — повтор через $((attempt * 20)) с"
+            sleep $((attempt * 20))
+          done
+          exit 1
+
+  # Следующий запуск через ~10 минут. Таймер ожидания (9 мин) задан у окружения next-run в настройках хранилища.
+  # Если GitHub сбоит (25.11.2026 в 15:59Z он ответил 500, и цепочка оборвалась на 3 часа), повторяем каждые
+  # 2 минуты, пока не получится, — до 6 часов. schedule в этом хранилище срабатывает редко и на него надежды нет.
+  next:
+    needs: build
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    environment: next-run
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Start the next run
+        run: |
+          # Подстраховка: если у окружения next-run нет таймера, ждём здесь, чтобы сборки не пошли без паузы.
+          created=$(gh run view "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" --json createdAt --jq .createdAt 2>/dev/null || true)
+          if [ -n "$created" ]; then left=$(( 540 - ($(date +%s) - $(date -d "$created" +%s)) )); else left=540; fi
+          if [ "$left" -gt 0 ]; then echo "пауза $left с"; sleep "$left"; fi
+          for attempt in $(seq 1 175); do
+            # Продолжает цепочку только самый новый запуск — так цепочка всегда одна, сколько бы запусков ни было.
+            newer=$(gh run list -R "$GITHUB_REPOSITORY" --workflow static-hosting.yml -L 30 --json databaseId               --jq "[.[] | select(.databaseId > ${GITHUB_RUN_ID})] | length" 2>/dev/null || true)
+            if [ -n "$newer" ] && [ "$newer" != "0" ]; then
+              echo "Есть более новый запуск ($newer) — он продолжит цепочку"
+              exit 0
+            fi
+            if [ "$newer" = "0" ] && gh workflow run static-hosting.yml -R "$GITHUB_REPOSITORY" --ref main; then
+              echo "Следующая сборка запущена (попытка $attempt)"
+              exit 0
+            fi
+            echo "GitHub не ответил (попытка $attempt) — повтор через 2 минуты"
+            sleep 120
+          done
+          exit 1

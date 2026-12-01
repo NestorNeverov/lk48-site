@@ -1,0 +1,31 @@
+# Проверка сайта: открыть указанные адреса lk48.ru и показать ответ. Запускается вручную.
+# Журнал виден всем, поэтому только открытые адреса сайта.
+name: Check lk48.ru from GitHub
+on:
+  workflow_dispatch:
+    inputs:
+      paths:
+        description: "Адреса на lk48.ru через пробел, без домена (например /stat/hit.php)"
+        required: true
+      grep:
+        description: "Необязательно: вместо начала ответа показать совпадения с этим выражением (grep -oE)"
+        required: false
+        default: ""
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PATHS: ${{ inputs.paths }}
+      GREP: ${{ inputs.grep }}
+    steps:
+      - name: Requests
+        run: |
+          for p in $PATHS; do
+            case "$p" in /*) ;; *) echo "skip $p (must start with /)"; continue ;; esac
+            echo "=== https://lk48.ru$p"
+            curl -sS -m 60 -o /tmp/body -w "[HTTP %{http_code}]\n" "https://lk48.ru$p"
+            if [ -n "$GREP" ]; then grep -oE "$GREP" /tmp/body | head -30; else head -c 4000 /tmp/body; echo; fi
+          done
