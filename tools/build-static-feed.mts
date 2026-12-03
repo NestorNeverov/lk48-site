@@ -17,6 +17,8 @@ import crypto from "node:crypto";
 import { pathToFileURL, fileURLToPath } from "node:url";
 // @ts-ignore — Node запускает .mts напрямую, а tsc без allowImportingTsExtensions на расширение ругается
 import { fetchVerifiedMirrorVideo } from "./mirror-video.mts";
+// @ts-ignore — то же: модуль .ts без импорта JSON, Node берёт его как есть
+import { FIRST_IMAGE } from "../app/lib/pins.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const arg = (name: string, fallback = "") => {
@@ -112,10 +114,16 @@ async function mirrorVideo(v: Video, base: string, thumb: string): Promise<strin
 }
 
 async function localize(post: Post) {
+  // Картинку, которую владелец выбрал первой (FIRST_IMAGE в app/lib/pins.ts), ставим первой уже после скачивания:
+  // имя файла остаётся по номеру в Telegram (<id>-4.jpg), поэтому файлы прошлой сборки не перепутаются.
+  const first = (FIRST_IMAGE as Record<string, number>)[post.id] ?? 0;
   const images: Media[] = [];
   for (let i = 0; i < post.images.length; i++) {
     const local = await fetchMedia(post.images[i].src, `${post.id}-${i + 1}`, ".jpg");
-    if (local) images.push({ ...post.images[i], src: local });
+    if (!local) continue;
+    const media = { ...post.images[i], src: local };
+    if (i + 1 === first) images.unshift(media);
+    else images.push(media);
   }
   post.images = images;
   // Все ролики публикации: первый под прежними именами (<id>-vt.jpg, <id>-v.mp4), следующие — <id>-v2t.jpg, <id>-v2.mp4 …

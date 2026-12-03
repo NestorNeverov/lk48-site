@@ -14,8 +14,9 @@ SRC="$HOME/.kotel-src"
 LOCK="$HOME/.kotel-sync.lock"
 STAMP="$HOME/.kotel-sync.rev"
 
-# символьные ссылки из хранилища git кладёт обычными файлами, хуки не выполняются
-GIT="git -c core.symlinks=false -c core.hooksPath=/dev/null"
+# символьные ссылки из хранилища git кладёт обычными файлами, хуки не выполняются;
+# если связь пропала (меньше 1 КБ/с целую минуту), git прекращает загрузку, а не висит
+GIT="git -c core.symlinks=false -c core.hooksPath=/dev/null -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60"
 
 exec 9>"$LOCK"
 flock -n 9 || exit 0
@@ -25,8 +26,15 @@ if [ ! -d "$SRC/.git" ]; then
   $GIT clone -q --depth 1 -b site "$REPO" "$SRC" || { echo "$(date '+%F %T') clone failed"; exit 1; }
 else
   cd "$SRC" || exit 1
+  # другой копии скрипта сейчас нет (замок выше), значит, эти замки git остались от прерванного запуска
+  rm -f .git/*.lock
   $GIT remote set-url origin "$REPO"
-  $GIT fetch -q --depth 1 origin site || { echo "$(date '+%F %T') fetch failed"; exit 1; }
+  if ! $GIT fetch -q --depth 1 origin site; then
+    echo "$(date '+%F %T') fetch failed"
+    # недокачанную копию убираем — следующий запуск скачает её заново
+    $GIT rev-parse -q --verify HEAD > /dev/null || rm -rf "$SRC"
+    exit 1
+  fi
   $GIT reset -q --hard FETCH_HEAD || exit 1
   $GIT clean -q -fdx
 fi
@@ -38,7 +46,7 @@ REV="$($GIT rev-parse HEAD)"
 [ -s index.html ] && [ -s data/latest.json ] || { echo "$(date '+%F %T') incomplete build $REV"; exit 1; }
 
 # -r -t без -l: ссылки не копируются; права у всех файлов обычные, без запуска.
-rsync -rtp --chmod=D755,F644 --delete \
+rsync -rtp --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r --delete \
   --exclude='.*' --exclude=/stat/ --exclude=/cgi-bin/ --exclude='*.[pP][hH][pPtTaA]*' \
   --include='*/' \
   --include='*.html' --include='*.txt' --include='*.js' --include='*.css' --include='*.json' --include='*.webmanifest' \
