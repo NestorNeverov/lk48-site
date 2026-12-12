@@ -1,0 +1,29 @@
+{
+  "appBrowserRuntime": "_next/static/chunks/CssHedgr.js",
+  "appBrowserEntry": "_next/static/chunks/CssHedgr.js",
+  "appRouteManifest": "_next/static/chunks/DFMJFSsL.js",
+  "appClientReferenceChunks": {
+    "references": {
+      "2fc58b2bf709": 0,
+      "5a0fa8a4a6f1": 0,
+      "e88b223743e1": 0,
+      "0c32a864a23e": 0,
+      "7bc7c9fc35ab": 0,
+      "d3af5749ca15": 0,
+      "a884a79919f7": 0,
+      "15c18cfaeeff": 1
+    },
+    "modules": [
+      {
+        "file": "_next/static/chunks/BBOoiGfi.js",
+        "imports": [],
+        "css": []
+      },
+      {
+        "file": "_next/static/chunks/CHhXGORE.js",
+        "imports": [],
+        "css": []
+      }
+    ]
+  }
+}
